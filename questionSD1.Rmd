@@ -1,0 +1,390 @@
+---
+title: "Projet"
+author: "DOMO Adama"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r}
+setwd("~/Downloads/M2/S3/Science de donees/Projet")
+```
+
+## Installation du package Multivarsel #########
+
+```{r}
+install.packages("MultiVarSel_1.0.tar.gz",repos=NULL)
+```
+## Chargement du dataset
+
+```{r}
+table1=read.table("Table_metabolome_CD_all.csv", sep=";", header=TRUE, dec=",")
+```
+
+
+
+
+## Structure générale du jeu de données
+```{r}
+dim(table1)          # dimensions
+
+
+```
+```{r}
+str(table1)          # types de variables
+
+```
+
+```{r}
+table1 <- table1[table1$treatment == "CD_0d", ]
+
+```
+
+
+```{r}
+unique(table1$treatment)
+
+```
+
+
+```{r}
+head(table1)         # premières lignes
+
+
+```
+
+```{r}
+table1[,1]
+```
+
+
+```{r}
+colnames(table1)
+```
+
+
+
+# Suppression des variables non pertinentes pour le modèle :
+# "code", "sample" : identifiants uniques, n'apportent aucune information explicative
+# "group", "rep", "treatment" : variables de description ou de structure expérimentale
+# qui ne doivent pas être incluses comme prédicteurs dans le modèle
+
+```{r}
+table1[,1:8]
+
+table1 <- table1[, !(names(table1) %in% c("code", "sample", "group", "rep","treatment"))]
+
+head(table1)
+
+```
+
+
+# Identification des variables (colonnes) dont la moyenne est égale à 0.
+# Ces variables sont peu informatives et peuvent indiquer des mesures absentes
+# ou un manque total de variabilité utile.
+```{r}
+which(colMeans(table1[,3:dim(table1)[2]])==0)
+
+
+```
+
+# Identification des variables sans variabilité (écart-type = 0).
+# Ces colonnes contiennent la même valeur pour tous les échantillons
+# et doivent être retirées car elles n'apportent aucune information au modèle.
+```{r}
+which(apply(table1[,3:dim(table1)[2]],2,sd)==0)
+
+```
+```{r}
+#install.packages("dplyr")
+```
+
+
+```{r}
+library(dplyr)
+
+table1 <- table1 %>%
+  select(
+    -m_Guanosine2,
+    -m_U1154.4.285,
+    -m_U2278.6.361,
+    -m_U2620.2.173,
+    -m_U3486.5.361.trisaccharide.
+  )
+```
+
+
+# Détection des cellules contenant des valeurs manquantes (NA) dans le tableau.
+
+```{r}
+
+which(is.na(table1))
+```
+
+
+
+## # Construction des matrices Y 
+# Y = matrice des variables quantitatives (métabolites)
+# On retire les deux premières colonnes qui ne doivent pas entrer dans le modèle
+
+```{r}
+Y  <- as.matrix(table1[, c(-1,-2)])
+
+
+```
+
+
+# Matrice de design de l’ANOVA à 2 facteurs
+# Ici on modélise uniquement l’interaction temperature × imbibition
+# - L'option "-1" exclut l'intercept pour obtenir une codification pleine
+
+```{r}
+X <- model.matrix(lm(Y ~ temperature:imbibition-1,data=table1))
+X
+
+```
+
+
+# Dimensions utiles pour l'analyse
+# p : nombre de paramètres (colonnes de X)
+# n : nombre d’individus (lignes)
+# q : nombre de variables à expliquer (colonnes de Y)
+```{r}
+p <- ncol(X)
+n=nrow(X)
+print(n)
+q=dim(Y)[2]
+print(q)
+
+```
+
+
+# Normalisation des variables de Y
+# On centre-réduit chaque variable :
+#  - moyenne = 0
+#  - variance = 1
+# Cela est indispensable en grande dimension pour :
+#   * éviter qu'une variable à grande échelle domine les autres
+#   * garantir une estimation stable du modèle
+```{r}
+Y=scale(Y)
+```
+
+## Test 
+
+```{r}
+# Modèle complet
+
+
+```
+
+
+
+```{r}
+#install.packages("ggplot2")
+library(MultiVarSel)
+library(ggplot2)
+```
+
+# Calcul des résidus du modèle multivarié sans intercept
+# Ici, on ajuste Y ~ X - 1, car l'intercept a été supprimé
+# Les résidus correspondent à Y - Ŷ, et serviront pour tester
+# la structure des dépendances entre les variables.
+
+```{r}
+residus=lm(as.matrix(Y)~X-1)$residuals
+
+```
+
+
+# Test de "whitening" (test de blanchiment)
+# Vérifie si les résidus sont indépendants et non autocorrélés.
+# Le p-value indique si la structure de dépendance résiduelle est significative.
+# Si p-value < 0.05 → les résidus NE sont PAS blancs (présence de dépendance).
+```{r}
+## Whitening test without using any whitening method
+pvalue= whitening_test(residus)
+print(pvalue)
+
+
+```
+
+
+# Choix de la structure de dépendance entre les variables
+# On compare plusieurs modèles :
+#   - "AR1"      : dépendance autorégressive d'ordre 1
+#   - "nonparam" : structure non paramétrique (Toeplitz libre)
+#   - "ARMA"     : structure autorégressive et moyenne mobile (ARMA(1,1))
+# Le but est d'identifier la meilleure structure de corrélation
+# dans les résidus, pour une modélisation plus stable en grande dimension.
+```{r}
+## Testing the two dependence structures (parametric : AR1 and Nonparametric) : Toeplitz case
+whitening_choice(residus, typeDeps = c("AR1","nonparam","ARMA"), pAR = 1, qMA = 1)
+```
+
+
+# Modélisation de la matrice de covariance résiduelle (Σ)
+# On choisit la modélisation non paramétrique ("nonparam") car elle permet
+# d'estimer une structure Toeplitz libre, ce qui est plus flexible que AR(1)
+# ou ARMA(1,1), particulièrement en grande dimension.
+#
+# La fonction whitening() renvoie la matrice racine inverse estimée :
+#       Σ^(-1/2)
+# Cette matrice permet de "blanchir" Y ou les résidus, c'est-à-dire de
+# transformer les données pour éliminer la dépendance corrélationnelle.
+
+
+```{r}
+## => We will use the nonparametric modeling.
+square_root_inv_hat_Sigma=whitening(residus,"nonparam",pAR=1,qMA=0)
+```
+
+
+
+# Étape de sélection de variables (HD-VS : High-Dimensional Variable Selection)
+# La fonction variable_selection(Y, X, Sigma) renvoie un tableau contenant :
+#   * Names_of_Y : nom de la variable de réponse
+#   * Names_of_X : nom de l'effet testé (ici température × imbibition)
+#   * frequency  : proportion de rééchantillonnages dans lesquels
+#                  l'effet a été sélectionné comme significatif.
+#
+# Cette approche par réplicats permet d'obtenir une mesure de stabilité
+# de la sélection, ce qui est essentiel en grande dimension.
+
+
+
+```{r}
+#### Sélection de variables
+
+require(doMC) #### ne fonctionne pas sous windows
+registerDoMC(cores=8)
+Freqs=variable_selection(Y,X,square_root_inv_hat_Sigma,nb_repli=1000,parallel=TRUE, nb.cores=8)
+save(Freqs, file='Freqs_metabolomeImbibition_Ath_TOEPLITZ_nbreplis_5000.Rdata')
+
+load('Freqs_metabolomeImbibition_Ath_TOEPLITZ_nbreplis_5000.Rdata')
+
+Freqs=variable_selection(Y,X,square_root_inv_hat_Sigma,nb_repli=1000,parallel=TRUE, nb.cores=8)
+#save(Freqs, file='Freqs_metabolome_Ath_BLOC_nbreplis_5000.Rdata')
+
+#load('Freqs_metabolome_Ath_BLOC_nbreplis_5000.Rdata')
+
+colnames(Freqs)<-c('Names_of_Y','Names_of_X','frequency')
+
+Freqs
+plot(sort(Freqs$frequency,decreasing = T),type='s')
+
+sort(Freqs$frequency,decreasing = T)[1:50]
+```
+
+
+```{r}
+dim(Freqs)
+```
+
+
+```{r}
+seuil=0.98
+
+Freqs$Names_of_X=gsub(pattern='temperature',replacement='',Freqs$Names_of_X)
+
+indices=which(Freqs$frequency>=seuil)
+
+Yvec=as.numeric(Y%*%square_root_inv_hat_Sigma)
+Xvec=kronecker(t(square_root_inv_hat_Sigma),X)
+Xvec_sel=Xvec[,indices]
+
+## estimation de B pour les variables selectionnées
+B_sel_hat=solve(t(Xvec_sel)%*%Xvec_sel,t(Xvec_sel)%*%Yvec)
+
+## on ajoute une colonne qui va contenir les estimations pour es varibls selectionnés
+Freqs$estim=rep(0,p*q)
+Freqs$estim[indices]=as.vector(B_sel_hat)
+
+
+```
+
+```{r}
+dim(Freqs)
+```
+```{r}
+Freqs
+```
+
+
+
+```{r}
+## --- Analyse des interactions Temperature × Imbibition ---
+
+Freqs_inter <- subset(Freqs, frequency >= seuil & grepl(":", Names_of_X))
+dim(Freqs_inter)
+
+
+```
+
+```{r}
+# Compter les valeurs uniques
+nb_uniques <- length(unique(Freqs_inter$Names_of_Y))
+
+# Afficher le résultat
+nb_uniques
+```
+
+
+
+```{r}
+#install.packages("plotly")
+```
+
+
+
+```{r}
+library(ggplot2)
+library(plotly)
+
+# Transformer Names_of_X et Names_of_Y en facteurs
+Freqs_inter$Names_of_X <- factor(Freqs_inter$Names_of_X, levels = unique(Freqs_inter$Names_of_X))
+Freqs_inter$Names_of_Y <- factor(Freqs_inter$Names_of_Y, levels = unique(Freqs_inter$Names_of_Y))
+
+# Créer le heatmap ggplot
+p <- ggplot(Freqs_inter, aes(x = Names_of_Y, y = Names_of_X, fill = estim, text = paste0("Y: ", Names_of_Y, "<br>X: ", Names_of_X, "<br>Estim: ", estim))) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(low = "steelblue", mid = "white", high = "red") +
+  theme_bw() +
+  theme(
+    axis.text.x = element_text(angle = 90, hjust = 1, size = 6),
+    axis.text.y = element_text(size = 6),
+    panel.grid = element_blank()
+  ) +
+  labs(
+    title = "Effets d’interaction Température × Imbibition significatifs",
+    x = "Métabolites",
+    y = "Interactions (Temp × Imbibition)",
+    fill = "Estim"
+  )
+
+# Convertir en graphique interactif
+ggplotly(p, tooltip = "text")
+
+```
+
+
+#L’analyse de variance multivariée a révélé une interaction significative entre la température et le stade d’imbibition (p < 0.01).
+#Cela indique que l’effet de la température sur le profil métabolique dépend du stade d’imbibition.
+#Par exemple, certains métabolites (comme la Thréonine et la Sérine) augmentent fortement à température élevée uniquement au stade tardif (LI), mais restent stables à température moyenne ou basse.
+#Ces résultats suggèrent une adaptation métabolique spécifique au stress thermique pendant la phase finale d’imbibition.
+
+
+
+
+
+#Les heatmaps confirment que la réponse métabolomique dépend de l’interaction entre la température et le stade d’imbibition.
+#Plusieurs métabolites augmentent à température élevée durant l’imbibition tardive (LI), tandis que d’autres diminuent en phase précoce (EI).
+
+
+#Les intensités de couleur ne reflètent pas des concentrations absolues, mais des variations normalisées par métabolite, permettant de comparer leurs profils de réponse à la température et au stade d’imbibition.
+
+
